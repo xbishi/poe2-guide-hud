@@ -49,7 +49,7 @@ description: 流放2开荒向导（国服）AI 维护手册。当用户要求：
 ```
 渲染规则（极简模式）：面板只显示 **编号事项清单（必拿+支线合并，1~9 对应小键盘勾选）→ 🎁奖励 → ⚔BOSS → BD提示**；`目标/路线/备注` 在按住「详情键」时显示。
 
-**外观架构（双窗口）**：背景板 sheet（LWA_ALPHA，透明度滑条只作用于它，永久鼠标穿透）+ 文字层 panel（LWA_COLORKEY，KEY_COLOR=`#0a0a0a` 抠自身背景）。改外观别用 Tk 的 -transparentcolor/-alpha（本机 COLORKEY 失效/整体变淡），统一走 `_apply_layered()` 的 win32 通道。统一文字颜色：TEXT_PRESETS 四预设（象牙白/亮金/天蓝/薄荷青），apply_theme() 把全面板文字统一成一种颜色；字体缩放 set_font_scale()（面板随字体自适应）。主面板右下角有悬停显示的缩放柄（三斜杠，拖动调 FONT_SCALE，松手持久化）。
+**外观架构（双窗口）**：背景板 sheet（LWA_ALPHA，透明度滑条只作用于它，永久鼠标穿透）+ 文字层 panel（LWA_COLORKEY，KEY_COLOR=`#0a0a0a` 抠自身背景）。改外观别用 Tk 的 -transparentcolor/-alpha（本机 COLORKEY 失效/整体变淡），统一走 `_apply_layered()` 的 win32 通道。统一文字颜色：TEXT_PRESETS 四预设（象牙白/亮金/天蓝/薄荷青），apply_theme() 把全面板文字统一成一种颜色；字体缩放 set_font_scale()（面板随字体自适应）。主面板右下角有悬停显示的缩放柄（三斜杠，拖动**实时**调 FONT_SCALE，120ms 节流渲染，松手持久化）。柄底色必须不透明（透明键色像素不接收鼠标事件）。BD 切换行 = 固定宽度横向滚动（拖动滑，_bd_moved>3px 防点击误触）。⚙ 设置含[恢复默认]（外观+键位回默认，勾选进度不动）。
 
 ### BD库/（data/BD库/ 文件夹，每个BD一个 json：文件名=下拉显示名；兼容 {"BD名":{...}} 包裹格式。旧 BD提示.json 仅兜底。接入提示词：data/BD接入提示词.txt
 ```json
@@ -116,14 +116,15 @@ sleep 5; python -X utf8 -c "print(open(r'data\向导日志.txt', encoding='utf-8
 | 背景透明度 / 字体大小 / 文字颜色（四预设+支持#hex） | ⚙ 设置窗口（滑条**松手应用**，两列热键，窗口固定大小+滚动）或 `data/状态.json` 的 透明度/字体/主题 | 保存即生效 |
 | 预设的具体颜色值 | `poe2_guide.py` 的 `THEMES` 字典 | 按 `Num/` 重载 |
 | 地图事项/掉落/BOSS/支线/别名/译名 | `data/战役数据.json`（区域条目字段见上） | 按 `Num/` 重载 |
-| 新增BD / 改阶段 / 购物正则 | **`data/BD库/<BD名>.json`**（模板：`data/BD模板.json`；一键复制给AI的提示词：`data/BD接入提示词.txt`） | 按 `Num/` 重载 |
+| 新增BD / 改阶段 / 购物正则 | **`data/BD库/<BD名>.json`**（每BD一个文件，文件名=下拉显示名；可选字段 `原文文件`=原攻略路径，设置窗出现[原攻略]按钮；也兼容 `{"BD名":{...}}` 包裹格式；旧 BD提示.json 仅作兜底；接入提示词：`data/BD接入提示词.txt`） | 按 `Num/` 重载 |
 | 勾选进度 | `data/状态.json` 的 `"勾选"`（键=区名，值=事项→bool） | 自动保存 |
 | 游戏日志路径 | ⚙ 设置窗口（[自动探测]全盘扫描 WeGame/国际服/Steam，即时重启监听）或 `_discover_logs()` | 即时 |
 | 未收录区清单 | `data/待补区域.txt`（自动生成；核对后并入战役数据） | 手动 |
 | 未收录区的兜底清单两项 | `poe2_guide.py` `_current_items()` | 重启 |
 | 底栏文案 / 详情页内容 | `poe2_guide.py` `_footer_text()` / `_render_detail()` | 重启 |
 | 升级检测 | `poe2_guide.py` `RE_LEVEL`（日志 "reached level"） | 重启 |
-| 阶段档位（每级显示哪阶段） | BD 的 `阶段[].maxLv`（从小到大排列） | 按 `Num/` 重载 |
+| 阶段档位（每级显示哪阶段） | BD 的 `阶段[].maxLv`（从小到大排列；切换依据=人物等级，面板有时间线+下一档预告） | 按 `Num/` 重载 |
+| BD 区块收起 | 面板 BD 行末 ▾/▸（或 `data/状态.json` 的 `"BD收起"`） | 点击即生效 |
 
 ## 版本与腾讯文档同步（每次改动必做）
 

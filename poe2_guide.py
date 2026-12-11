@@ -107,7 +107,7 @@ SKIP_NAMES = {"(null)", "(unknown)"}
 
 # ---------------- 外观 ----------------
 # 文字配色预设（三种；考虑色盲：不依赖红绿区分，"蓝黄"为蓝/黄高对比组合）
-VERSION = "2.10.0"
+VERSION = "3.0.0"
 KEY_COLOR = "#0a0a0a"    # 上层文字窗的透明色键（深色键：抗锯齿边缘晕在深色背景板上不可见）
 TEXT_PRESETS = {  # 全面板统一文字颜色（预设都做过深底对比度筛选，不依赖红绿区分）
     "象牙白": "#f0ead8",
@@ -714,10 +714,10 @@ class App:
         self.lbl_footer.pack(fill="x", padx=10, pady=(0, 6))
 
         # 右下角隐式缩放柄：三斜杠。鼠标悬停面板时出现，拖动调整字体缩放，移开隐藏
-        self._grip = tk.Canvas(p, width=18, height=18, bg=KEY_COLOR,
+        self._grip = tk.Canvas(p, width=20, height=20, bg=C_HEADER,
                                highlightthickness=0, cursor="bottom_right_corner")
-        for x0 in (5, 9, 13):
-            self._grip.create_line(x0, 17, 17, x0, fill=C_DIM, width=2)
+        for x0 in (4, 9, 14):
+            self._grip.create_line(x0, 18, 18, x0, fill=C_DIM, width=2)
         self._grip.place(relx=1.0, rely=1.0, anchor="se", x=-1, y=-1)
         self._grip.place_forget()
         self._grip.bind("<Button-1>", self._grip_down)
@@ -772,19 +772,21 @@ class App:
         self._flash("上下拖动三斜杠 = 缩放面板文字（松手应用）")
 
     def _grip_drag(self, e):
+        """按住实时缩放（120ms 节流渲染），面板随字体自适应"""
         dy = e.y_root - getattr(self, "_grip_y", e.y_root)
         f = max(0.8, min(1.5, self._grip_scale0 + dy * 0.004))
-        self._flash(f"缩放 {int(f * 100)}%（松手应用）")
+        now = time.time()
+        if abs(f - FONT_SCALE) >= 0.01 and now - getattr(self, "_grip_last", 0) > 0.12:
+            self._grip_last = now
+            set_font_scale(f)
+            self.render()
+            self._sync_sheet()
+        self._flash(f"缩放 {int(f * 100)}%")
 
     def _grip_up(self, e):
-        dy = e.y_root - getattr(self, "_grip_y", e.y_root)
-        f = max(0.8, min(1.5, self._grip_scale0 + dy * 0.004))
-        set_font_scale(f)
-        self.state["字体"] = f
+        self.state["字体"] = FONT_SCALE
         save_json(STATE_FILE, self.state)
-        self.render()
-        self._sync_sheet()
-        self._flash(f"缩放 {int(f * 100)}% 已应用")
+        self._flash(f"缩放 {int(FONT_SCALE * 100)}% 已应用")
 
     def _update_header(self, name=None):
         name = name or (self.current.get("名称") if self.current else self.current_name) or "流放2开荒向导"
@@ -948,33 +950,72 @@ class App:
         self._flash(f"{n}·{it[:16]} {mark}")
 
     def _render_bd_hint(self):
-        """⚔ BD 技能链接提示: 按人物等级选阶段, 显示技能组+购物正则按钮"""
         bd = self.bd_data.get(self.state.get("当前BD", "毒弓"))
         if not bd:
             return
         lv = int(self.state.get("人物等级", 1) or 1)
         stg = self.bd_data.stage_for(lv)
-        tk.Frame(self.body, bg=C_LINE, height=1).pack(fill="x", pady=4)
-        row = tk.Frame(self.body, bg=C_BG)
-        row.pack(fill="x")
-        tk.Label(row, text=f"⚔ BD技能链接（Lv{lv}）", bg=C_BG, fg=C_GOLD,
-                 font=("Microsoft YaHei UI", 11, "bold")).pack(side="left")
+        bd_collapsed = bool(self.state.get("BD收起"))
+
+        # 标题行 + 正方形收起钮（固定最右侧）
+        head = tk.Frame(self.body, bg=C_HEADER)
+        head.pack(fill="x")
+        tk.Label(head, text=f"⚔ BD技能链接（Lv{lv}）", bg=C_HEADER, fg=C_GOLD,
+                 font=("Microsoft YaHei UI", 11, "bold")).pack(side="left", padx=(6, 0))
+        self._square_chip(head, ("▾" if not bd_collapsed else "▸"),
+                          self._toggle_bd_hint).pack(side="right", padx=(0, 4))
+        if bd_collapsed:
+            return
+
+        # BD 切换行：固定宽度横向滚动（按住拖动左右滑，点按选择）
+        strip = tk.Frame(self.body, bg=C_HEADER)
+        strip.pack(fill="x")
+        cv = tk.Canvas(strip, height=28, bg=C_HEADER, highlightthickness=0)
+        cv.pack(fill="x")
+        inner = tk.Frame(cv, bg=C_HEADER)
+        cv.create_window(0, 0, window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        self._bd_cv = cv
+        self._bd_moved = False
+        self._bd_last_x = None
         for name in self.bd_data.names():
             cur = self.state.get("当前BD") == name
-            b = tk.Label(row, text=f"[{name}]", bg=C_HEADER, fg=(C_GOLD if cur else C_DIM),
-                         font=F_SMALL, cursor="hand2")
-            b.pack(side="left", padx=(6, 0))
-            b.bind("<Button-1>", lambda e, n=name: self._switch_bd(n))
+            b = tk.Label(inner, text=f"[{name}]", bg=C_HEADER,
+                         fg=(C_GOLD if cur else C_DIM), font=F_SMALL, cursor="hand2")
+            b.pack(side="left", padx=(8, 2), pady=4)
+            b.bind("<Button-1>", lambda e: setattr(self, "_bd_moved", False))
+            b.bind("<ButtonRelease-1>", lambda e, n=name: self._bd_click(n))
+        doc = tk.Label(inner, text="[📄详情]", bg=C_HEADER, fg="#7fb0ff", font=F_SMALL, cursor="hand2")
+        doc.pack(side="left", padx=(12, 8), pady=4)
+        doc.bind("<Button-1>", lambda e: setattr(self, "_bd_moved", False))
+        doc.bind("<ButtonRelease-1>", lambda e: self._bd_click_doc())
+        cv.bind("<Button-1>", lambda e: setattr(self, "_bd_moved", False))
+        cv.bind("<B1-Motion>", self._bd_hscroll)
+        inner.bind("<Button-1>", lambda e: setattr(self, "_bd_moved", False))
+        inner.bind("<B1-Motion>", self._bd_hscroll)
+
         if stg is None:
             return
-        for s in stg.get("技能组", []):
-            tk.Label(self.body, text="◆ " + s, bg=C_BG, fg=C_TEXT, font=F_SMALL,
+        # 阶段时间线：让更换节点一目了然
+        stages = bd.get("阶段", [])
+        cur_i = next((i for i, st in enumerate(stages) if lv <= st.get("maxLv", 999)), None)
+        if stages:
+            tl = " → ".join(("★" if cur_i == i else str(i + 1)) + st.get("名称", f"阶段{i + 1}") + f"(≤{st.get('maxLv', '?')})"
+                            for i, st in enumerate(stages))
+            tk.Label(self.body, text="⏳ " + tl, bg=C_BG, fg=C_DIM, font=F_SMALL,
+                     wraplength=self._wrap, justify="left").pack(anchor="w", pady=(2, 0))
+            if cur_i is not None and cur_i + 1 < len(stages):
+                nxt = stages[cur_i + 1]
+                tk.Label(self.body, text=f"⏭ 下一档 Lv{nxt.get('maxLv', '?')}：{nxt.get('名称', '')}",
+                         bg=C_BG, fg=C_DIM, font=F_SMALL).pack(anchor="w")
+        for s2 in stg.get("技能组", []):
+            tk.Label(self.body, text="◆ " + s2, bg=C_BG, fg=C_TEXT, font=F_SMALL,
                      wraplength=self._wrap, justify="left", anchor="w").pack(anchor="w")
         tip = stg.get("提示", "")
         if tip:
             tk.Label(self.body, text="💡 " + tip, bg=C_BG, fg=C_DIM, font=F_SMALL,
                      wraplength=self._wrap, justify="left", anchor="w").pack(anchor="w")
-        row2 = tk.Frame(self.body, bg=C_BG)
+        row2 = tk.Frame(self.body, bg=C_HEADER)
         row2.pack(fill="x", pady=(3, 0))
         for rx in stg.get("正则", [])[:6]:
             b = tk.Label(row2, text=f"[{rx['标签']}]", bg=C_HEADER, fg="#7fb0ff",
@@ -982,6 +1023,93 @@ class App:
             b.pack(side="left", padx=(0, 6))
             b.bind("<Button-1>", lambda e, t=rx["表达式"], lab=rx["标签"]:
                    (self._copy_text(t), self._flash(f"已复制正则[{lab}]")))
+
+    def _square_chip(self, parent, glyph, cmd):
+        """正方形图标按钮（22x22，文字居中）"""
+        sq = tk.Frame(parent, width=24, height=24, bg=C_HEADER)
+        sq.pack_propagate(False)
+        lb = tk.Label(sq, text=glyph, bg=C_HEADER, fg=C_TEXT, font=F_SMALL, cursor="hand2")
+        lb.place(relx=0.5, rely=0.5, anchor="center")
+        lb.bind("<Button-1>", lambda e: cmd())
+        sq.bind("<Button-1>", lambda e: cmd())
+        return sq
+
+    def _bd_hscroll(self, e):
+        """BD 切换行按住拖动左右滑动"""
+        last = getattr(self, "_bd_last_x", None)
+        if last is not None:
+            delta = last - e.x
+            if abs(delta) >= 3:
+                self._bd_moved = True
+                self._bd_cv.xview_scroll(int(delta), "units")
+        self._bd_last_x = e.x
+
+    def _bd_click(self, n):
+        if getattr(self, "_bd_moved", False):
+            return
+        self._switch_bd(n)
+
+    def _bd_click_doc(self):
+        if getattr(self, "_bd_moved", False):
+            return
+        self._open_bd_detail(self.state.get("当前BD", ""))
+
+    def _open_bd_detail(self, name):
+        """把 BD json 渲染成 HTML 详情页（全阶段细节）并打开"""
+        import html as _h
+        bd = self.bd_data.get(name)
+        if not bd:
+            self._flash(f"未找到BD：{name}")
+            return
+        css = """
+        body{background:#14141e;color:#e8e4d8;font-family:'Microsoft YaHei UI',sans-serif;
+             max-width:760px;margin:0 auto;padding:24px;line-height:1.7}
+        h1{color:#d4b06a;border-bottom:2px solid #d4b06a;padding-bottom:8px}
+        h2{color:#d4b06a;margin-top:28px}
+        h3{color:#9fb8d0;margin-bottom:4px}
+        .lv{background:#2a2a3a;color:#d4b06a;border-radius:4px;padding:2px 8px;font-size:0.85em}
+        ul{margin:4px 0;padding-left:1.4em}
+        li{margin:2px 0}
+        .tip{background:#1e2430;border-left:3px solid #d4b06a;padding:8px 12px;border-radius:4px}
+        table{border-collapse:collapse;width:100%;margin:6px 0}
+        td{border:1px solid #3a3a50;padding:4px 8px}
+        code{background:#232332;padding:1px 6px;border-radius:3px;color:#7fb0ff;word-break:break-all}
+        .meta{color:#9a94a6;font-size:0.9em}
+        """
+        stages = bd.get("阶段", [])
+        blocks = []
+        for i, st in enumerate(stages, 1):
+            skills = "".join(f"<li>{_h.escape(x)}</li>" for x in st.get("技能组", []))
+            regs = "".join(
+                "<tr><td>" + _h.escape(r.get("标签", "")) + "</td><td><code>"
+                + _h.escape(r.get("表达式", "")) + "</code></td></tr>"
+                for r in st.get("正则", []))
+            tip = ("<h3>提示</h3><p class='tip'>" + _h.escape(st.get("提示", "")) + "</p>") if st.get("提示") else ""
+            reg_html = ("<h3>购物正则</h3><table><tr><th>标签</th><th>表达式</th></tr>" + regs + "</table>") if regs else ""
+            blocks.append(
+                "<div class='stage'><h2>阶段" + str(i) + " · " + _h.escape(st.get("名称", ""))
+                + " <span class='lv'>Lv≤" + _h.escape(str(st.get("maxLv", "?"))) + "</span></h2>"
+                + "<h3>技能组</h3><ul>" + skills + "</ul>" + tip + reg_html + "</div>")
+        doc = ("<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
+               "<title>" + _h.escape(name) + " · 开荒向导BD详情</title><style>" + css + "</style></head><body>"
+               "<h1>" + _h.escape(name) + "</h1>"
+               "<p class='meta'>" + _h.escape(str(bd.get("说明", ""))) + "</p>"
+               + "".join(blocks)
+               + "<p class='meta'>由开荒向导 v" + VERSION + " 从 data/BD库/" + _h.escape(name)
+               + ".json 生成 · 改 JSON 后重新打开即刷新</p></body></html>")
+        out_dir = os.path.join(DATA_DIR, "BD库", "html")
+        os.makedirs(out_dir, exist_ok=True)
+        fp = os.path.join(out_dir, name + ".html")
+        with open(fp, "w", encoding="utf-8") as f:
+            f.write(doc)
+        os.startfile(fp)
+        self._flash(f"已生成并打开详情页：{name}")
+
+    def _toggle_bd_hint(self):
+        self.state["BD收起"] = not bool(self.state.get("BD收起"))
+        save_json(STATE_FILE, self.state)
+        self.render()
+        self._flash("BD提示已收起（只想看地图攻略时用）" if self.state["BD收起"] else "BD提示已展开")
 
     def _switch_bd(self, name):
         self.state["当前BD"] = name
@@ -1117,6 +1245,16 @@ class App:
                        font=F_SMALL, cursor="hand2")
         _b2.pack(side="left", padx=(6, 0))
         _b2.bind("<Button-1>", lambda e: os.startfile(os.path.join(DATA_DIR, "BD库")))
+        _b3 = tk.Label(bdrow, text="[BD详情页]", bg="#26263a", fg="#7fb0ff",
+                       font=F_SMALL, cursor="hand2")
+        _b3.pack(side="left", padx=(6, 0))
+        _b3.bind("<Button-1>", lambda e: self._open_bd_detail(self._bd_combo_var.get()))
+        _orig = (self.bd_data.get(self._bd_combo_var.get()) or {}).get("原文文件", "")
+        if _orig and os.path.exists(_orig):
+            _b4 = tk.Label(bdrow, text="[原攻略]", bg="#26263a", fg="#7fb0ff",
+                           font=F_SMALL, cursor="hand2")
+            _b4.pack(side="left", padx=(6, 0))
+            _b4.bind("<Button-1>", lambda e: os.startfile(_orig))
         tk.Label(win, text="想用自己的BD？复制上面的提示词发给任何 AI（附你的攻略材料），它按 SKILL.md 入库到 BD库 文件夹；"
                            "字段说明见 data/BD模板.json，详细教程见腾讯文档。",
                  bg="#1c1c28", fg=C_DIM, font=F_SMALL, wraplength=self._wrap,
@@ -1128,6 +1266,9 @@ class App:
 
         btns = tk.Frame(win, bg="#1c1c28")
         btns.pack(side="bottom", fill="x", padx=12, pady=10)
+        btn_def = tk.Button(btns, text="恢复默认", command=self._restore_defaults,
+                            bg="#2d2d44", fg=C_DIM, font=F_BODY, relief="flat", padx=12)
+        btn_def.pack(side="left")
         self._set_save_btn = tk.Button(btns, text="保存", command=self._save_settings,
                                        bg="#2d2d44", fg="#666", font=F_BODY, relief="flat",
                                        padx=16, state="disabled")
@@ -1238,6 +1379,43 @@ class App:
             u32.SetLayeredWindowAttributes(hwnd, 0, max(1, int(pct * 255)), LWA_ALPHA)
         except Exception:
             pass
+
+    def _restore_defaults(self):
+        """恢复外观与键位默认值（勾选进度不受影响）"""
+        from tkinter import messagebox
+        if not messagebox.askyesno("恢复默认", "恢复外观与键位默认值？\n（勾选进度不受影响）",
+                                   parent=self._settings_win):
+            return
+        self.state["热键"] = dict(DEFAULT_HOTKEYS)
+        self.hotkey_map = dict(DEFAULT_HOTKEYS)
+        self.state["透明度"] = 0.94
+        self.state["字体"] = 1.0
+        self.state["主题"] = "象牙白"
+        self.state["BD收起"] = False
+        save_json(STATE_FILE, self.state)
+        apply_theme(self.state["主题"])
+        set_font_scale(1.0)
+        try:
+            self.sheet.configure(bg=SHEET_COLOR)
+        except Exception:
+            pass
+        self.render()
+        self._sync_sheet()
+        self._apply_alpha()
+        self._apply_layered()
+        if self.hotkeys is not None:
+            self.hotkeys.stop()
+            time.sleep(0.3)
+            self.hotkeys = Hotkeys(self.events, self.hotkey_map)
+            self.hotkeys.start()
+        for a, var in self._set_entries.items():
+            var.set(self.hotkey_map.get(a, ""))
+        self._set_var_alpha.set(int(0.94 * 100))
+        self._set_var_font.set(100)
+        self._set_var_theme.set("象牙白")
+        self._set_orig = self._settings_snapshot()
+        self._settings_dirty_check()
+        self._flash("已恢复默认")
 
     def _close_settings(self):
         """关闭设置窗；有改动弹三选：保存 / 不保存直接关闭 / 留下"""
