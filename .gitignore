@@ -1,0 +1,16 @@
+# 运行时/个人数据（每人不同，不上传）
+data/状态.json
+data/向导日志.txt
+data/待补区域.txt
+data/_源数据_胡说两句.json
+data/_fubgun_digest.txt
+data/BD提示.legacy.json
+
+# Python
+__pycache__/
+*.pyc
+
+# 私人/大文件
+_参考视频/
+参考视频/
+参考视频
