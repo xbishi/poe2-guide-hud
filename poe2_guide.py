@@ -107,8 +107,9 @@ SKIP_NAMES = {"(null)", "(unknown)"}
 
 # ---------------- 外观 ----------------
 # 文字配色预设（三种；考虑色盲：不依赖红绿区分，"蓝黄"为蓝/黄高对比组合）
-VERSION = "3.0.0"
+VERSION = "3.2.0"
 KEY_COLOR = "#0a0a0a"    # 上层文字窗的透明色键（深色键：抗锯齿边缘晕在深色背景板上不可见）
+FRAME_SIZES = {"小": 0.85, "中": 1.0, "大": 1.25}  # 框体三档预设（文字大小随档位走）
 TEXT_PRESETS = {  # 全面板统一文字颜色（预设都做过深底对比度筛选，不依赖红绿区分）
     "象牙白": "#f0ead8",
     "亮金": "#ffd76a",
@@ -532,16 +533,20 @@ class App:
         self.state.setdefault("主题", "象牙白")
         if self.state["主题"] not in TEXT_PRESETS:
             self.state["主题"] = "象牙白"
-        self.state.setdefault("字体", 1.0)
+        self.state.setdefault("框体", "中")
+        if self.state["框体"] not in FRAME_SIZES:
+            self.state["框体"] = "中"
+        self.state.setdefault("显示BD提示", True)
         self.state.setdefault("日志路径", "")
         self.state.setdefault("腾讯文档URL", "")
         self.state.setdefault("当前BD", "毒弓")
         self.state.setdefault("人物等级", 1)
         apply_theme(self.state["主题"])
-        set_font_scale(self.state["字体"])
+        set_font_scale(FRAME_SIZES.get(self.state.get("框体", "中"), 1.0))
         self._clickthrough = bool(self.state.get("穿透"))
         self._flash_job = None
         self._detail = False   # 按住「详情按住」键时进入详情模式
+        self._preview_showbd = None  # 设置窗里 BD 开关的实时预览（None=未在预览）
         self._collapsed = False  # 收起模式：只保留标题栏
         saved_keys = self.state.get("热键", {})
         if "勾选1" not in saved_keys or "详情按住" not in saved_keys:
@@ -713,18 +718,6 @@ class App:
                                    wraplength=self._wrap, justify="left")
         self.lbl_footer.pack(fill="x", padx=10, pady=(0, 6))
 
-        # 右下角隐式缩放柄：三斜杠。鼠标悬停面板时出现，拖动调整字体缩放，移开隐藏
-        self._grip = tk.Canvas(p, width=20, height=20, bg=C_HEADER,
-                               highlightthickness=0, cursor="bottom_right_corner")
-        for x0 in (4, 9, 14):
-            self._grip.create_line(x0, 18, 18, x0, fill=C_DIM, width=2)
-        self._grip.place(relx=1.0, rely=1.0, anchor="se", x=-1, y=-1)
-        self._grip.place_forget()
-        self._grip.bind("<Button-1>", self._grip_down)
-        self._grip.bind("<B1-Motion>", self._grip_drag)
-        self._grip.bind("<ButtonRelease-1>", self._grip_up)
-        p.bind("<Enter>", lambda e: self._grip.place(relx=1.0, rely=1.0, anchor="se", x=-1, y=-1))
-        p.bind("<Leave>", lambda e: self._grip.place_forget())
 
         # 拖动（标题条）
         for w in (self.header, self.lbl_title, self.lbl_sub):
@@ -765,28 +758,6 @@ class App:
                  f"{self._pretty_key(self.hotkey_map.get('勾选1', '?'))}~{self._pretty_key(self.hotkey_map.get('勾选9', '?'))} 勾选/取消事项",
                  f"按住{self._pretty_key(self.hotkey_map.get('详情按住', 'CapsLock'))} 详情"]
         return " · ".join(parts)
-
-    def _grip_down(self, e):
-        self._grip_y = e.y_root
-        self._grip_scale0 = FONT_SCALE
-        self._flash("上下拖动三斜杠 = 缩放面板文字（松手应用）")
-
-    def _grip_drag(self, e):
-        """按住实时缩放（120ms 节流渲染），面板随字体自适应"""
-        dy = e.y_root - getattr(self, "_grip_y", e.y_root)
-        f = max(0.8, min(1.5, self._grip_scale0 + dy * 0.004))
-        now = time.time()
-        if abs(f - FONT_SCALE) >= 0.01 and now - getattr(self, "_grip_last", 0) > 0.12:
-            self._grip_last = now
-            set_font_scale(f)
-            self.render()
-            self._sync_sheet()
-        self._flash(f"缩放 {int(f * 100)}%")
-
-    def _grip_up(self, e):
-        self.state["字体"] = FONT_SCALE
-        save_json(STATE_FILE, self.state)
-        self._flash(f"缩放 {int(FONT_SCALE * 100)}% 已应用")
 
     def _update_header(self, name=None):
         name = name or (self.current.get("名称") if self.current else self.current_name) or "流放2开荒向导"
@@ -950,23 +921,28 @@ class App:
         self._flash(f"{n}·{it[:16]} {mark}")
 
     def _render_bd_hint(self):
+        showbd = self._preview_showbd if self._preview_showbd is not None \
+            else self.state.get("显示BD提示", True)
+        if not showbd:
+            return
         bd = self.bd_data.get(self.state.get("当前BD", "毒弓"))
         if not bd:
             return
         lv = int(self.state.get("人物等级", 1) or 1)
         stg = self.bd_data.stage_for(lv)
-        bd_collapsed = bool(self.state.get("BD收起"))
 
-        # 标题行 + 正方形收起钮（固定最右侧）
+        # 标题行 + 收放控件（大号正方形钮固定最右，左侧配文字提示）
+        bd_collapsed = bool(self.state.get("BD收起"))
         head = tk.Frame(self.body, bg=C_HEADER)
         head.pack(fill="x")
         tk.Label(head, text=f"⚔ BD技能链接（Lv{lv}）", bg=C_HEADER, fg=C_GOLD,
                  font=("Microsoft YaHei UI", 11, "bold")).pack(side="left", padx=(6, 0))
         self._square_chip(head, ("▾" if not bd_collapsed else "▸"),
-                          self._toggle_bd_hint).pack(side="right", padx=(0, 4))
-        if bd_collapsed:
-            return
-
+                          self._toggle_bd_hint, big=True).pack(side="right", padx=(0, 6))
+        _bd_lbl = tk.Label(head, text=("收起" if not bd_collapsed else "打开"), bg=C_HEADER,
+                           fg=C_TEXT, font=F_BODY, cursor="hand2")
+        _bd_lbl.pack(side="right")
+        _bd_lbl.bind("<Button-1>", lambda e: self._toggle_bd_hint())
         # BD 切换行：固定宽度横向滚动（按住拖动左右滑，点按选择）
         strip = tk.Frame(self.body, bg=C_HEADER)
         strip.pack(fill="x")
@@ -994,7 +970,7 @@ class App:
         inner.bind("<Button-1>", lambda e: setattr(self, "_bd_moved", False))
         inner.bind("<B1-Motion>", self._bd_hscroll)
 
-        if stg is None:
+        if bd_collapsed or stg is None:
             return
         # 阶段时间线：让更换节点一目了然
         stages = bd.get("阶段", [])
@@ -1024,11 +1000,13 @@ class App:
             b.bind("<Button-1>", lambda e, t=rx["表达式"], lab=rx["标签"]:
                    (self._copy_text(t), self._flash(f"已复制正则[{lab}]")))
 
-    def _square_chip(self, parent, glyph, cmd):
-        """正方形图标按钮（22x22，文字居中）"""
-        sq = tk.Frame(parent, width=24, height=24, bg=C_HEADER)
+    def _square_chip(self, parent, glyph, cmd, big=False):
+        """正方形图标按钮（24/28px，文字居中）"""
+        size = 28 if big else 24
+        fnt = ("Microsoft YaHei UI", 12, "bold") if big else F_SMALL
+        sq = tk.Frame(parent, width=size, height=size, bg=C_HEADER)
         sq.pack_propagate(False)
-        lb = tk.Label(sq, text=glyph, bg=C_HEADER, fg=C_TEXT, font=F_SMALL, cursor="hand2")
+        lb = tk.Label(sq, text=glyph, bg=C_HEADER, fg=C_TEXT, font=fnt, cursor="hand2")
         lb.place(relx=0.5, rely=0.5, anchor="center")
         lb.bind("<Button-1>", lambda e: cmd())
         sq.bind("<Button-1>", lambda e: cmd())
@@ -1124,6 +1102,7 @@ class App:
         if win is not None and win.winfo_exists():
             self._close_settings()
             return
+        self._preview_showbd = None
         win = tk.Toplevel(self.root)
         self._settings_win = win
         win.title(f"设置 · 开荒向导 v{VERSION}")
@@ -1186,14 +1165,24 @@ class App:
         _sa.pack(fill="x", padx=12)
         _sa.bind("<ButtonRelease-1>", lambda e: self._live_alpha())
 
-        tk.Label(win, text="🔠 字体大小（实时，面板随字体自适应）",
+        tk.Label(win, text="📐 框体大小（小/中/大三档，文字与面板宽高随档位自适应）",
                  bg="#1c1c28", fg=C_GOLD, font=F_BODY).pack(anchor="w", padx=12, pady=(8, 0))
-        var_font = tk.IntVar(value=int(float(self.state.get("字体", 1.0)) * 100))
-        _sf = tk.Scale(win, from_=80, to=140, orient="horizontal", variable=var_font,
-                       bg="#1c1c28", fg=C_TEXT, highlightthickness=0, troughcolor="#26263a",
-                       showvalue=False)
-        _sf.pack(fill="x", padx=12)
-        _sf.bind("<ButtonRelease-1>", lambda e: self._live_font())
+        var_frame = tk.StringVar(value=self.state.get("框体", "中"))
+        frow = tk.Frame(win, bg="#1c1c28")
+        frow.pack(anchor="w", padx=12)
+        for _f in ("小", "中", "大"):
+            tk.Radiobutton(frow, text=_f, variable=var_frame, value=_f,
+                           command=lambda: self._live_frame(var_frame.get()),
+                           bg="#1c1c28", fg=C_TEXT, activebackground="#26263a",
+                           selectcolor="#34344a", font=F_SMALL).pack(side="left", padx=(0, 10))
+
+        tk.Label(win, text="⚔ 显示BD提示（关 = 只保留地图开荒清单；切换BD用下方下拉）",
+                 bg="#1c1c28", fg=C_GOLD, font=F_BODY).pack(anchor="w", padx=12, pady=(8, 0))
+        var_showbd = tk.BooleanVar(value=bool(self.state.get("显示BD提示", True)))
+        tk.Checkbutton(win, text="在面板中显示 BD 技能链接区块", variable=var_showbd,
+                       command=lambda: self._live_showbd(var_showbd.get()),
+                       bg="#1c1c28", fg=C_TEXT, activebackground="#26263a",
+                       selectcolor="#34344a", font=F_SMALL).pack(anchor="w", padx=12)
 
         tk.Label(win, text="🎨 文字颜色（全面板统一；预设均过深底对比度筛选）",
                  bg="#1c1c28", fg=C_GOLD, font=F_BODY).pack(anchor="w", padx=12, pady=(8, 0))
@@ -1214,12 +1203,14 @@ class App:
         self._set_entries = entries
         self._set_var_log = var_log
         self._set_var_alpha = var_alpha
-        self._set_var_font = var_font
+        self._set_var_frame = var_frame
+        self._set_var_showbd = var_showbd
         self._set_var_theme = var_theme
         self._set_orig = self._settings_snapshot()
         self._set_orig_applied = {
             "alpha": self.state.get("透明度", 0.94),
-            "font": self.state.get("字体", 1.0),
+            "frame": self.state.get("框体", "中"),
+            "showbd": self.state.get("显示BD提示", True),
             "theme": self.state.get("主题", "默认金"),
             "hotkey_map": dict(self.hotkey_map),
             "log": self.state.get("日志路径", ""),
@@ -1277,7 +1268,7 @@ class App:
                               bg="#2d2d44", fg=C_DIM, font=F_BODY, relief="flat", padx=16)
         btn_close.pack(side="right", padx=(0, 8))
 
-        for v in list(entries.values()) + [var_log, var_alpha, var_font, var_theme]:
+        for v in list(entries.values()) + [var_log, var_alpha, var_frame, var_showbd, var_theme]:
             v.trace_add("write", lambda *_: self._settings_dirty_check())
 
         tools = tk.Frame(win, bg="#1c1c28")
@@ -1315,7 +1306,8 @@ class App:
             "keys": {a: v.get() for a, v in self._set_entries.items()},
             "log": self._set_var_log.get(),
             "alpha": self._set_var_alpha.get(),
-            "font": self._set_var_font.get(),
+            "frame": self._set_var_frame.get(),
+            "showbd": self._set_var_showbd.get(),
             "theme": self._set_var_theme.get(),
         }
 
@@ -1359,15 +1351,6 @@ class App:
         except Exception:
             pass
 
-    def _live_font(self):
-        """松手预览：改字体渲染，不写 state（保存才落盘）"""
-        try:
-            set_font_scale(max(0.8, min(1.5, self._set_var_font.get() / 100)))
-            self.render()
-            self._sync_sheet()
-        except Exception:
-            pass
-
     def _set_sheet_alpha(self, pct):
         """只调背景板的 win32 ALPHA（文字层不受影响）"""
         try:
@@ -1389,7 +1372,8 @@ class App:
         self.state["热键"] = dict(DEFAULT_HOTKEYS)
         self.hotkey_map = dict(DEFAULT_HOTKEYS)
         self.state["透明度"] = 0.94
-        self.state["字体"] = 1.0
+        self.state["框体"] = "中"
+        self.state["显示BD提示"] = True
         self.state["主题"] = "象牙白"
         self.state["BD收起"] = False
         save_json(STATE_FILE, self.state)
@@ -1411,11 +1395,23 @@ class App:
         for a, var in self._set_entries.items():
             var.set(self.hotkey_map.get(a, ""))
         self._set_var_alpha.set(int(0.94 * 100))
-        self._set_var_font.set(100)
+        self._set_var_frame.set("中")
+        self._set_var_showbd.set(True)
         self._set_var_theme.set("象牙白")
         self._set_orig = self._settings_snapshot()
         self._settings_dirty_check()
         self._flash("已恢复默认")
+
+    def _live_frame(self, name):
+        """框体三档：即时预览（渲染），保存才落盘"""
+        set_font_scale(FRAME_SIZES.get(name, 1.0))
+        self.render()
+        self._sync_sheet()
+
+    def _live_showbd(self, show):
+        """显示/隐藏 BD 区块：即时预览（保存才落盘）"""
+        self._preview_showbd = bool(show)
+        self.render()
 
     def _close_settings(self):
         """关闭设置窗；有改动弹三选：保存 / 不保存直接关闭 / 留下"""
@@ -1433,19 +1429,22 @@ class App:
                 self._save_settings()
             else:
                 self._revert_settings()
+        self._preview_showbd = None
         self._settings_win.destroy()
         self._settings_win = None
 
     def _revert_settings(self):
         """不保存：把实时预览过的项回退到打开设置时的状态"""
+        self._preview_showbd = None
         o = self._set_orig_applied
         self.state["透明度"] = o["alpha"]
-        self.state["字体"] = o["font"]
+        self.state["框体"] = o["frame"]
+        self.state["显示BD提示"] = o["showbd"]
         self.state["主题"] = o["theme"]
         self.state["日志路径"] = o["log"]
         self.hotkey_map = dict(o["hotkey_map"])
         apply_theme(o["theme"])
-        set_font_scale(o["font"])
+        set_font_scale(FRAME_SIZES.get(o["frame"], 1.0))
         try:
             self.sheet.configure(bg=SHEET_COLOR)
         except Exception:
@@ -1489,11 +1488,12 @@ class App:
         old_path = self.state.get("日志路径", "")
         self.state["日志路径"] = new_path
         self.state["透明度"] = max(0.3, min(1.0, self._set_var_alpha.get() / 100))
-        self.state["字体"] = max(0.8, min(1.5, self._set_var_font.get() / 100))
+        self.state["框体"] = self._set_var_frame.get()
+        self.state["显示BD提示"] = bool(self._set_var_showbd.get())
         self.state["主题"] = self._set_var_theme.get()
         save_json(STATE_FILE, self.state)
         apply_theme(self.state["主题"])
-        set_font_scale(self.state["字体"])
+        set_font_scale(FRAME_SIZES.get(self.state.get("框体", "中"), 1.0))
         try:
             self.sheet.configure(bg=SHEET_COLOR)
         except Exception:
@@ -1515,8 +1515,19 @@ class App:
         self._set_orig = self._settings_snapshot()
         self._set_orig_applied = {
             "alpha": self.state.get("透明度", 0.94),
-            "font": self.state.get("字体", 1.0),
+            "frame": self.state.get("框体", "中"),
+            "showbd": self.state.get("显示BD提示", True),
             "theme": self.state.get("主题", "默认金"),
+            "hotkey_map": dict(self.hotkey_map),
+            "log": self.state.get("日志路径", ""),
+        }
+        self._preview_showbd = None
+        self._set_orig = self._settings_snapshot()
+        self._set_orig_applied = {
+            "alpha": self.state.get("透明度", 0.94),
+            "frame": self.state.get("框体", "中"),
+            "showbd": self.state.get("显示BD提示", True),
+            "theme": self.state.get("主题", "象牙白"),
             "hotkey_map": dict(self.hotkey_map),
             "log": self.state.get("日志路径", ""),
         }
